@@ -73,6 +73,73 @@ async function syncToCloud() {
   }
 }
 
+async function pullPendingTransactions(userId) {
+  if (!sb || !userId) return 0;
+  try {
+    const { data, error } = await sb.from('pending_tx').select('*').eq('user_id', userId);
+    if (error) {
+      console.error('Pull pending_tx error:', error);
+      return 0;
+    }
+    if (!Array.isArray(data) || !data.length) return 0;
+
+    if (!Array.isArray(S.tx)) S.tx = [];
+    const existingMsgIds = new Set(S.tx.map(t => t.source_msg_id).filter(Boolean).map(String));
+    const existingTxIds = new Set(S.tx.map(t => String(t.id)));
+    const idsToDelete = [];
+    let addedCount = 0;
+
+    data.forEach(row => {
+      const msgId = row.source_msg_id ? String(row.source_msg_id) : null;
+      const amount = Math.round(Number(row.amount) || 0);
+      if (row.id !== undefined && row.id !== null) idsToDelete.push(row.id);
+
+      if (!(amount > 0)) return;
+      if (msgId && existingMsgIds.has(msgId)) return;
+
+      const type = row.type === 'out' ? 'out' : 'in';
+      const date = /^\d{4}-\d{2}-\d{2}$/.test(String(row.date || '')) ? String(row.date) : today();
+      const cat = String(row.cat || 'Lainnya').trim() || 'Lainnya';
+      const note = String(row.note || '').trim().slice(0, 120);
+      const txId = msgId
+        ? `auto_${msgId}`
+        : (Date.now().toString(36) + Math.random().toString(36).slice(2, 6));
+
+      if (existingTxIds.has(txId)) return;
+
+      S.tx.push({
+        id: txId,
+        type,
+        amount,
+        date,
+        cat,
+        note,
+        source_msg_id: msgId,
+        ts: row.ts ? Number(row.ts) : Date.now()
+      });
+
+      if (msgId) existingMsgIds.add(msgId);
+      existingTxIds.add(txId);
+      addedCount++;
+    });
+
+    if (idsToDelete.length) {
+      const { error: delErr } = await sb.from('pending_tx').delete().in('id', idsToDelete).eq('user_id', userId);
+      if (delErr) console.error('Delete pending_tx error:', delErr);
+    }
+
+    if (addedCount > 0) {
+      save();
+      render();
+      toast(`${addedCount} transaksi otomatis berhasil dicatat`);
+    }
+    return addedCount;
+  } catch (err) {
+    console.error('Error pulling pending transactions:', err);
+    return 0;
+  }
+}
+
 async function fetchFromCloud() {
   if (!sb || !currentUser) return;
   try {
@@ -104,6 +171,7 @@ async function fetchFromCloud() {
         toast('Data lokal berhasil dicadangkan ke Cloud');
       }
     }
+    await pullPendingTransactions(currentUser.id);
   } catch (err) {
     console.error('Error fetching cloud data:', err);
   }
